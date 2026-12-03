@@ -1,0 +1,922 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Doodle Alchemy</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+        body { overflow: hidden; background: #1a1a2e; font-family: 'Arial', sans-serif; }
+        canvas { display: block; width: 100vw; height: 100vh; }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas"></canvas>
+    <script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+    resize();
+    window.addEventListener('resize', resize);
+
+    // ============================================
+    // СОСТОЯНИЯ ИГРЫ
+    // ============================================
+    const STATE = { MENU: 'menu', PLAYING: 'playing', GAME_OVER: 'gameover', VICTORY: 'victory', SHOP: 'shop', AD: 'ad', TUTORIAL: 'tutorial' };
+
+    // ============================================
+    // ЗВУКОВОЙ МЕНЕДЖЕР
+    // ============================================
+    class SoundManager {
+        constructor() { this.ctx = null; this.musicPlaying = false; }
+        init() {
+            if (!this.ctx) {
+                this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+                this.startMusic();
+            }
+        }
+        startMusic() {
+            if (this.musicPlaying) return;
+            this.musicPlaying = true;
+            const masterGain = this.ctx.createGain();
+            masterGain.gain.value = 0.1;
+            masterGain.connect(this.ctx.destination);
+            const notes = [220, 261.63, 293.66, 329.63, 392, 440, 523.25];
+            let noteIndex = 0;
+            const playNote = () => {
+                if (!this.musicPlaying) return;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.value = notes[noteIndex % notes.length];
+                gain.gain.setValueAtTime(0, this.ctx.currentTime);
+                gain.gain.linearRampToValueAtTime(0.2, this.ctx.currentTime + 0.1);
+                gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 2);
+                osc.connect(gain); gain.connect(masterGain);
+                osc.start(); osc.stop(this.ctx.currentTime + 2);
+                noteIndex = (noteIndex + Math.floor(Math.random() * 3)) % notes.length;
+                setTimeout(playNote, 1000 + Math.random() * 1500);
+            };
+            setTimeout(playNote, 0);
+            setTimeout(() => { noteIndex = 3; playNote(); }, 500);
+        }
+        play(type) {
+            if (!this.ctx) return;
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.connect(gain); gain.connect(this.ctx.destination);
+            const sounds = {
+                click: [440, 0.1, 0.1],
+                success: [523, 0.15, 0.4],
+                fail: [150, 0.1, 0.2],
+                coin: [880, 0.1, 0.15],
+                easter: [660, 0.1, 0.3]
+            };
+            const s = sounds[type] || sounds.click;
+            osc.frequency.value = s[0];
+            gain.gain.setValueAtTime(s[1], this.ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + s[2]);
+            osc.start(); osc.stop(this.ctx.currentTime + s[2]);
+        }
+    }
+    const sound = new SoundManager();
+
+    // ============================================
+    // РИСОВАЛКА ФИГУР
+    // ============================================
+    const ShapeDrawer = {
+        fire(ctx, r, time) {
+            const gradient = ctx.createRadialGradient(0, r*0.3, 0, 0, 0, r);
+            gradient.addColorStop(0, '#ffeb3b'); gradient.addColorStop(0.4, '#ff9800'); gradient.addColorStop(1, '#f44336');
+            ctx.fillStyle = gradient;
+            ctx.beginPath(); ctx.moveTo(0, r);
+            const flicker = Math.sin(time * 0.01) * r * 0.1;
+            ctx.bezierCurveTo(-r*0.9 + flicker, r*0.5, -r*0.7, -r*0.2, 0, -r*1.1);
+            ctx.bezierCurveTo(r*0.7, -r*0.2, r*0.9 + flicker, r*0.5, 0, r);
+            ctx.closePath(); ctx.fill();
+            ctx.fillStyle = 'rgba(255, 235, 59, 0.8)';
+            ctx.beginPath(); ctx.moveTo(0, r*0.7);
+            ctx.bezierCurveTo(-r*0.4, r*0.3, -r*0.3, -r*0.3, 0, -r*0.6);
+            ctx.bezierCurveTo(r*0.3, -r*0.3, r*0.4, r*0.3, 0, r*0.7);
+            ctx.closePath(); ctx.fill();
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+            ctx.beginPath(); ctx.arc(0, r*0.4, r*0.25, 0, Math.PI * 2); ctx.fill();
+        },
+        water(ctx, r) {
+            const gradient = ctx.createRadialGradient(-r*0.3, -r*0.3, 0, 0, 0, r);
+            gradient.addColorStop(0, '#e3f2fd'); gradient.addColorStop(0.5, '#2196f3'); gradient.addColorStop(1, '#0d47a1');
+            ctx.fillStyle = gradient;
+            ctx.beginPath(); ctx.moveTo(0, -r*1.1);
+            ctx.bezierCurveTo(r*0.9, -r*0.3, r, r*0.5, 0, r);
+            ctx.bezierCurveTo(-r, r*0.5, -r*0.9, -r*0.3, 0, -r*1.1);
+            ctx.closePath(); ctx.fill();
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+            ctx.beginPath(); ctx.ellipse(-r*0.25, -r*0.3, r*0.15, r*0.25, -0.3, 0, Math.PI * 2); ctx.fill();
+        },
+        earth(ctx, r, time) {
+            const sway = Math.sin(time * 0.002) * 0.05;
+            ctx.save(); ctx.rotate(sway);
+            ctx.strokeStyle = '#4caf50'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+            ctx.beginPath(); ctx.moveTo(0, r); ctx.quadraticCurveTo(r*0.1, 0, 0, -r*0.5); ctx.stroke();
+            ctx.fillStyle = '#66bb6a'; ctx.beginPath(); ctx.ellipse(-r*0.4, -r*0.1, r*0.35, r*0.2, -0.5, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#43a047'; ctx.beginPath(); ctx.ellipse(r*0.4, r*0.1, r*0.35, r*0.2, 0.5, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#81c784'; ctx.beginPath(); ctx.ellipse(0, -r*0.6, r*0.25, r*0.35, 0, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#795548'; ctx.beginPath(); ctx.ellipse(0, r*0.9, r*0.5, r*0.2, 0, 0, Math.PI * 2); ctx.fill();
+            ctx.restore();
+        },
+        air(ctx, r, time) {
+            const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+            gradient.addColorStop(0, 'rgba(255, 255, 255, 0.9)'); gradient.addColorStop(1, 'rgba(200, 200, 255, 0.3)');
+            ctx.fillStyle = gradient;
+            ctx.beginPath(); ctx.arc(-r*0.4, 0, r*0.5, 0, Math.PI * 2);
+            ctx.arc(r*0.4, 0, r*0.5, 0, Math.PI * 2);
+            ctx.arc(0, -r*0.3, r*0.5, 0, Math.PI * 2);
+            ctx.arc(0, r*0.2, r*0.4, 0, Math.PI * 2); ctx.fill();
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)'; ctx.lineWidth = 2;
+            ctx.save(); ctx.rotate(time * 0.001);
+            ctx.beginPath(); ctx.arc(0, 0, r*0.3, 0, Math.PI * 1.5); ctx.stroke();
+            ctx.restore();
+        },
+        generic(ctx, r, shape, color) {
+            const gradient = ctx.createRadialGradient(-r*0.3, -r*0.3, 0, 0, 0, r);
+            gradient.addColorStop(0, 'rgba(255, 255, 255, 0.4)'); gradient.addColorStop(1, color);
+            ctx.fillStyle = gradient;
+            if (shape === 'circle') { ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill(); }
+            else if (shape === 'square') { ctx.beginPath(); ctx.roundRect(-r, -r, r*2, r*2, 8); ctx.fill(); }
+            else if (shape === 'triangle') { ctx.beginPath(); ctx.moveTo(0, -r); ctx.lineTo(r, r); ctx.lineTo(-r, r); ctx.closePath(); ctx.fill(); }
+            else if (shape === 'diamond') { ctx.beginPath(); ctx.moveTo(0, -r); ctx.lineTo(r, 0); ctx.lineTo(0, r); ctx.lineTo(-r, 0); ctx.closePath(); ctx.fill(); }
+            else if (shape === 'star') {
+                ctx.beginPath();
+                for (let i = 0; i < 5; i++) { const angle = (i * 4 * Math.PI) / 5 - Math.PI / 2; const x = Math.cos(angle) * r; const y = Math.sin(angle) * r; if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); }
+                ctx.closePath(); ctx.fill();
+            } else if (shape === 'heart') {
+                ctx.beginPath(); ctx.moveTo(0, r*0.3);
+                ctx.bezierCurveTo(-r, -r*0.3, -r*0.5, -r, 0, -r*0.4);
+                ctx.bezierCurveTo(r*0.5, -r, r, -r*0.3, 0, r*0.3);
+                ctx.closePath(); ctx.fill();
+            }
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+            ctx.beginPath(); ctx.arc(-r*0.3, -r*0.3, r*0.25, 0, Math.PI * 2); ctx.fill();
+        }
+    };
+
+    // ============================================
+    // РЕЦЕПТЫ (все ключи в алфавитном порядке!)
+    // ============================================
+    const RECIPES = {
+        'Air,Earth': { name: 'Dust', color: '#d2b48c', shape: 'circle', ruName: 'Пыль' },
+        'Air,Fire': { name: 'Energy', color: '#ffff00', shape: 'triangle', ruName: 'Энергия' },
+        'Air,Lava': { name: 'Pumice', color: '#a9a9a9', shape: 'circle', ruName: 'Пемза' },
+        'Air,Mud': { name: 'Bog', color: '#556b2f', shape: 'square', ruName: 'Болото' },
+        'Air,Stone': { name: 'Sand', color: '#f4a460', shape: 'circle', ruName: 'Песок' },
+        'Air,Water': { name: 'Cloud', color: '#f0f8ff', shape: 'circle', ruName: 'Облако' },
+        'Cloud,Air': { name: 'Wind', color: '#87ceeb', shape: 'circle', ruName: 'Ветер' },
+        'Cloud,Fire': { name: 'Lightning', color: '#ffd700', shape: 'triangle', ruName: 'Молния' },
+        'Cloud,Water': { name: 'Rain', color: '#4682b4', shape: 'circle', ruName: 'Дождь' },
+        'Dust,Air': { name: 'Sandstorm', color: '#deb887', shape: 'circle', ruName: 'Песчаная буря' },
+        'Dust,Fire': { name: 'Gunpowder', color: '#2f4f4f', shape: 'circle', ruName: 'Порох' },
+        'Dust,Water': { name: 'Clay', color: '#cd853f', shape: 'square', ruName: 'Глина' },
+        'Earth,Energy': { name: 'Metal', color: '#c0c0c0', shape: 'square', ruName: 'Металл' },
+        'Earth,Fire': { name: 'Lava', color: '#ff4500', shape: 'circle', ruName: 'Лава' },
+        'Earth,Lava': { name: 'Volcano', color: '#8b0000', shape: 'triangle', ruName: 'Вулкан' },
+        'Earth,Metal': { name: 'Tool', color: '#a9a9a9', shape: 'triangle', ruName: 'Инструмент' },
+        'Earth,Rain': { name: 'Plant', color: '#228b22', shape: 'circle', ruName: 'Растение' },
+        'Earth,Steam': { name: 'Geyser', color: '#00ced1', shape: 'triangle', ruName: 'Гейзер' },
+        'Earth,Water': { name: 'Mud', color: '#8b4513', shape: 'square', ruName: 'Грязь' },
+        'Fire,Lamp': { name: 'Light', color: '#ffffe0', shape: 'circle', ruName: 'Свет' },
+        'Fire,Metal': { name: 'Tool2', color: '#a9a9a9', shape: 'triangle', ruName: 'Инструмент' },
+        'Fire,Mud': { name: 'Brick', color: '#b22222', shape: 'square', ruName: 'Кирпич' },
+        'Fire,Plant': { name: 'Tobacco', color: '#8b7355', shape: 'circle', ruName: 'Табак' },
+        'Fire,Sand': { name: 'Glass', color: '#e0ffff', shape: 'square', ruName: 'Стекло' },
+        'Fire,Sword': { name: 'Blade', color: '#4682b4', shape: 'triangle', ruName: 'Клинок' },
+        'Fire,Tree': { name: 'Coal', color: '#212121', shape: 'circle', ruName: 'Уголь' },
+        'Fire,Water': { name: 'Steam', color: '#b0b0b0', shape: 'circle', ruName: 'Пар' },
+        'Lava,Water': { name: 'Stone', color: '#808080', shape: 'square', ruName: 'Камень' },
+        'Light,Water': { name: 'Rainbow', color: '#ff69b4', shape: 'circle', ruName: 'Радуга' },
+        'Metal,Stone': { name: 'Sword', color: '#708090', shape: 'triangle', ruName: 'Меч' },
+        'Plant,Water': { name: 'Tree', color: '#006400', shape: 'circle', ruName: 'Дерево' },
+        'Sand,Water': { name: 'Beach', color: '#f5deb3', shape: 'square', ruName: 'Пляж' },
+        'Stone,Tool': { name: 'Statue', color: '#696969', shape: 'square', ruName: 'Статуя' },
+        'Water,Energy': { name: 'Electricity', color: '#00bfff', shape: 'triangle', ruName: 'Электричество' },
+        'Water,Volcano': { name: 'Island', color: '#228b22', shape: 'square', ruName: 'Остров' },
+        'Water,Wind': { name: 'Wave', color: '#1e90ff', shape: 'circle', ruName: 'Волна' },
+        'Air,Glass': { name: 'Lamp', color: '#fffacd', shape: 'circle', ruName: 'Лампа' },
+        'Beach,Fire': { name: 'Desert', color: '#edc9af', shape: 'square', ruName: 'Пустыня' },
+        'Bog,Fire': { name: 'Peat', color: '#3e2723', shape: 'square', ruName: 'Торф' },
+        'Brick,Water': { name: 'Wall', color: '#a0522d', shape: 'square', ruName: 'Стена' },
+        'Coal,Earth': { name: 'Oil', color: '#1a1a1a', shape: 'circle', ruName: 'Нефть' },
+        'Desert,Wind': { name: 'Dune', color: '#f4a460', shape: 'circle', ruName: 'Дюна' },
+        'Earth,Wave': { name: 'Coral', color: '#ff7f50', shape: 'circle', ruName: 'Коралл' },
+        'Fire,Oil': { name: 'Plastic', color: '#ff6347', shape: 'square', ruName: 'Пластик' },
+        'Fire,Peat': { name: 'Diamond', color: '#e0ffff', shape: 'diamond', ruName: 'Алмаз' },
+        'Fire,Plastic': { name: 'Toy', color: '#ff1493', shape: 'square', ruName: 'Игрушка' },
+        'Fire,Coral': { name: 'Pearl', color: '#fff8dc', shape: 'circle', ruName: 'Жемчуг' },
+        'Island,Plant': { name: 'Jungle', color: '#00fa9a', shape: 'circle', ruName: 'Джунгли' },
+        'Light,Lens': { name: 'Laser', color: '#ff0000', shape: 'triangle', ruName: 'Лазер' },
+        'Plant,Jungle': { name: 'Animal', color: '#7fff00', shape: 'circle', ruName: 'Животное' },
+        'Tool,Diamond': { name: 'Crown', color: '#ffd700', shape: 'star', ruName: 'Корона' },
+        'Water,Pearl': { name: 'Treasure', color: '#fffacd', shape: 'diamond', ruName: 'Сокровище' },
+        'Water,Rainbow': { name: 'Prism', color: '#dda0dd', shape: 'diamond', ruName: 'Призма' },
+        'Earth,Animal': { name: 'Life', color: '#7fff00', shape: 'circle', ruName: 'Жизнь' },
+        'Earth,Life': { name: 'Human', color: '#ffdbac', shape: 'circle', ruName: 'Человек' },
+        'Crown,Human': { name: 'King', color: '#ffd700', shape: 'star', ruName: 'Король' },
+        'Human,Toy': { name: 'Child', color: '#ffb6c1', shape: 'circle', ruName: 'Ребёнок' },
+        'Human,Treasure': { name: 'Pirate', color: '#8b4513', shape: 'triangle', ruName: 'Пират' },
+        'Crown,King': { name: 'Empire', color: '#800080', shape: 'square', ruName: 'Империя' },
+        'Child,Toy': { name: 'Game', color: '#ff69b4', shape: 'circle', ruName: 'Игра' },
+        'Pirate,Treasure': { name: 'Ship', color: '#8b4513', shape: 'square', ruName: 'Корабль' },
+        'Empire,Human': { name: 'Civilization', color: '#daa520', shape: 'square', ruName: 'Цивилизация' },
+        'Fun,Human': { name: 'Happiness', color: '#ffff00', shape: 'star', ruName: 'Счастье' },
+        'Game,Human': { name: 'Fun', color: '#ff1493', shape: 'circle', ruName: 'Веселье' },
+        'Life,Ocean': { name: 'Fish', color: '#ffa500', shape: 'circle', ruName: 'Рыба' },
+        'Ship,Water': { name: 'Ocean', color: '#00008b', shape: 'circle', ruName: 'Океан' },
+        'Energy,Technology': { name: 'Robot', color: '#708090', shape: 'square', ruName: 'Робот' },
+        'Civilization,Tool': { name: 'Technology', color: '#c0c0c0', shape: 'square', ruName: 'Технология' },
+        'Fire,Fish': { name: 'Food', color: '#ff6347', shape: 'circle', ruName: 'Еда' },
+        'Happiness,Human': { name: 'Love', color: '#ff1493', shape: 'heart', ruName: 'Любовь' },
+        'Human,Robot': { name: 'Cyborg', color: '#2f4f4f', shape: 'square', ruName: 'Киборг' },
+        'Human,Love': { name: 'Family', color: '#ff69b4', shape: 'circle', ruName: 'Семья' },
+        'Food,Human': { name: 'Cook', color: '#ffffff', shape: 'circle', ruName: 'Повар' },
+        'Cyborg,Technology': { name: 'AI', color: '#00ffff', shape: 'triangle', ruName: 'ИИ' },
+        'Family,Human': { name: 'Society', color: '#daa520', shape: 'square', ruName: 'Общество' },
+        'Cook,Food': { name: 'Restaurant', color: '#ff4500', shape: 'square', ruName: 'Ресторан' },
+        'AI,Robot': { name: 'Future', color: '#00ff00', shape: 'star', ruName: 'Будущее' },
+        'Human,Society': { name: 'Culture', color: '#9370db', shape: 'circle', ruName: 'Культура' },
+        'Human,Restaurant': { name: 'Chef', color: '#ffffff', shape: 'circle', ruName: 'Шеф-повар' },
+        'Future,Technology': { name: 'Utopia', color: '#00ff7f', shape: 'star', ruName: 'Утопия' },
+        'Human,Culture': { name: 'Art', color: '#ff69b4', shape: 'diamond', ruName: 'Искусство' },
+        'Chef,Food': { name: 'Masterpiece', color: '#ffd700', shape: 'star', ruName: 'Шедевр' },
+        'Human,Utopia': { name: 'Paradise', color: '#87ceeb', shape: 'circle', ruName: 'Рай' },
+        'Human,Art': { name: 'Artist', color: '#ff1493', shape: 'circle', ruName: 'Художник' },
+        'Human,Paradise': { name: 'God', color: '#ffffff', shape: 'star', ruName: 'Бог' },
+        'Art,Artist': { name: 'Genius', color: '#ffd700', shape: 'star', ruName: 'Гений' }
+    };
+
+    const BASE_ELEMENTS = [
+        { name: 'Fire', ruName: 'Огонь', color: '#ff4500', shape: 'fire' },
+        { name: 'Water', ruName: 'Вода', color: '#1e90ff', shape: 'water' },
+        { name: 'Earth', ruName: 'Земля', color: '#4caf50', shape: 'earth' },
+        { name: 'Air', ruName: 'Воздух', color: '#87ceeb', shape: 'air' }
+    ];
+
+    // ============================================
+    // КЛАСС ЭЛЕМЕНТА
+    // ============================================
+    class Element {
+        constructor(x, y, type, ruName, color, shape) {
+            this.x = x; this.y = y; this.type = type; this.ruName = ruName;
+            this.color = color; this.shape = shape; this.radius = 40;
+            this.scale = 0; this.targetScale = 1;
+            this.pulsePhase = Math.random() * Math.PI * 2;
+            this.orbitParticles = [];
+            for (let i = 0; i < 4; i++) this.orbitParticles.push({ angle: (Math.PI * 2 / 4) * i, distance: 55 + Math.random() * 10 });
+        }
+        update() {
+            this.scale += (this.targetScale - this.scale) * 0.15;
+            this.pulsePhase += 0.03;
+            this.orbitParticles.forEach(p => p.angle += 0.02);
+        }
+        draw(ctx, time) {
+            const pulse = 1 + Math.sin(this.pulsePhase) * 0.05;
+            const r = this.radius * this.scale * pulse;
+            ctx.save(); ctx.translate(this.x, this.y);
+            ctx.shadowBlur = 25; ctx.shadowColor = this.color; ctx.shadowOffsetY = 5;
+            if (this.shape === 'fire') ShapeDrawer.fire(ctx, r, time);
+            else if (this.shape === 'water') ShapeDrawer.water(ctx, r);
+            else if (this.shape === 'earth') ShapeDrawer.earth(ctx, r, time);
+            else if (this.shape === 'air') ShapeDrawer.air(ctx, r, time);
+            else ShapeDrawer.generic(ctx, r, this.shape, this.color);
+            ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+            this.orbitParticles.forEach(p => {
+                const px = Math.cos(p.angle) * p.distance;
+                const py = Math.sin(p.angle) * p.distance;
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+                ctx.shadowBlur = 8; ctx.shadowColor = '#ffffff';
+                ctx.beginPath(); ctx.arc(px, py, 3, 0, Math.PI * 2); ctx.fill();
+            });
+            ctx.shadowBlur = 3; ctx.shadowColor = '#000000';
+            ctx.fillStyle = '#ffffff'; ctx.font = 'bold 11px Arial';
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillText(this.ruName, 0, r + 18);
+            ctx.restore();
+        }
+        contains(x, y) {
+            const dx = x - this.x; const dy = y - this.y;
+            return Math.sqrt(dx * dx + dy * dy) <= this.radius * this.scale;
+        }
+    }
+
+    class Particle {
+        constructor(x, y, color) {
+            this.x = x; this.y = y;
+            this.vx = (Math.random() - 0.5) * 10; this.vy = (Math.random() - 0.5) * 10;
+            this.life = 1; this.decay = 0.015 + Math.random() * 0.015;
+            this.color = color; this.radius = 4 + Math.random() * 4;
+        }
+        update() { this.x += this.vx; this.y += this.vy; this.vy += 0.1; this.life -= this.decay; this.radius *= 0.98; }
+        draw(ctx) {
+            ctx.save(); ctx.globalAlpha = this.life;
+            ctx.fillStyle = this.color; ctx.shadowBlur = 12; ctx.shadowColor = this.color;
+            ctx.beginPath(); ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2); ctx.fill();
+            ctx.restore();
+        }
+    }
+
+    // ============================================
+    // ГЛАВНЫЙ КЛАСС ИГРЫ
+    // ============================================
+    class Game {
+        constructor() {
+            this.state = STATE.MENU;
+            this.elements = [];
+            this.particles = [];
+            this.inventory = [];
+            this.discovered = new Set(['Fire', 'Water', 'Earth', 'Air']);
+            this.essence = parseInt(localStorage.getItem('essence') || '100');
+            this.bestScore = parseInt(localStorage.getItem('bestScore') || '0');
+            this.stability = 100;
+            this.maxElements = 15;
+            this.dragElement = null;
+            this.dragOffset = { x: 0, y: 0 };
+            this.trail = [];
+            this.screenShake = 0;
+            this.adTimer = 0;
+            this.adCooldown = 0;
+            this.time = 0;
+            this.rainbowMode = localStorage.getItem('rainbowMode') === 'true';
+            this.rainbowHue = 0;
+            this.titleClicks = 0;
+            this.titleClickTimer = 0;
+            this.shopItems = JSON.parse(localStorage.getItem('shopItems') || '{"hint":{"price":30,"count":0},"clean":{"price":50,"count":0},"freeze":{"price":150,"count":0},"neon":{"price":100,"owned":false}}');
+            this.initInventory();
+            this.setupEvents();
+        }
+
+        initInventory() {
+            this.inventory = [];
+            const invY = canvas.height - 60;
+            const spacing = canvas.width / 5;
+            BASE_ELEMENTS.forEach((el, i) => {
+                this.inventory.push({ x: spacing * (i + 1), y: invY, ...el });
+            });
+        }
+
+        setupEvents() {
+            const getPos = (e) => { const t = e.touches ? e.touches[0] : e; return { x: t.clientX, y: t.clientY }; };
+
+            const onStart = (e) => {
+                e.preventDefault();
+                sound.init();
+                const pos = getPos(e);
+
+                if (this.state === STATE.MENU) {
+                    this.handleMenuClick(pos.x, pos.y);
+                    return;
+                }
+                if (this.state === STATE.AD) return;
+                if (this.state === STATE.SHOP) {
+                    this.handleShopClick(pos.x, pos.y);
+                    return;
+                }
+                if (this.state === STATE.GAME_OVER || this.state === STATE.VICTORY) {
+                    this.state = STATE.MENU;
+                    sound.play('click');
+                    return;
+                }
+
+                if (this.state !== STATE.PLAYING) return;
+
+                // Кнопка магазина в игре
+                if (pos.x < 60 && pos.y > canvas.height - 100) { this.state = STATE.SHOP; sound.play('click'); return; }
+                // Кнопка рекламы
+                if (pos.x > canvas.width - 90 && pos.y < 90 && this.adCooldown <= 0) { this.startAd(); return; }
+
+                // Инвентарь
+                this.inventory.forEach(inv => {
+                    const dx = pos.x - inv.x; const dy = pos.y - inv.y;
+                    if (Math.sqrt(dx * dx + dy * dy) < 45) {
+                        if (this.elements.length < this.maxElements) {
+                            this.dragElement = new Element(pos.x, pos.y, inv.name, inv.ruName, inv.color, inv.shape);
+                            this.dragOffset = { x: 0, y: 0 };
+                            sound.play('click');
+                        }
+                    }
+                });
+
+                // Элементы на верстаке
+                for (let i = this.elements.length - 1; i >= 0; i--) {
+                    if (this.elements[i].contains(pos.x, pos.y)) {
+                        this.dragElement = this.elements[i];
+                        this.dragOffset = { x: pos.x - this.elements[i].x, y: pos.y - this.elements[i].y };
+                        this.elements.splice(i, 1);
+                        sound.play('click');
+                        break;
+                    }
+                }
+            };
+
+            const onMove = (e) => {
+                e.preventDefault();
+                if (!this.dragElement) return;
+                const pos = getPos(e);
+                this.dragElement.x = pos.x - this.dragOffset.x;
+                this.dragElement.y = pos.y - this.dragOffset.y;
+                this.trail.push({ x: pos.x, y: pos.y, life: 1 });
+                if (this.trail.length > 25) this.trail.shift();
+            };
+
+            const onEnd = (e) => {
+                e.preventDefault();
+                if (!this.dragElement) return;
+
+                let merged = false;
+                for (let i = 0; i < this.elements.length; i++) {
+                    const other = this.elements[i];
+                    const dx = this.dragElement.x - other.x;
+                    const dy = this.dragElement.y - other.y;
+                    const dist = Math.sqrt(dx * dx + dy * dy);
+
+                    if (dist < 70) {
+                        // ✅ ПРАВИЛЬНАЯ ПРОВЕРКА: оба порядка ключей
+                        const key1 = this.dragElement.type + ',' + other.type;
+                        const key2 = other.type + ',' + this.dragElement.type;
+                        const recipe = RECIPES[key1] || RECIPES[key2];
+
+                        if (recipe) {
+                            this.discovered.add(recipe.name);
+                            this.elements.splice(i, 1);
+                            const newEl = new Element((this.dragElement.x + other.x) / 2, (this.dragElement.y + other.y) / 2, recipe.name, recipe.ruName, recipe.color, recipe.shape);
+                            this.elements.push(newEl);
+                            for (let j = 0; j < 40; j++) this.particles.push(new Particle(newEl.x, newEl.y, recipe.color));
+                            sound.play('success');
+                            if (this.discovered.size >= Object.keys(RECIPES).length + 4) this.state = STATE.VICTORY;
+                            merged = true;
+                            break;
+                        } else {
+                            this.stability -= 3; this.screenShake = 8; sound.play('fail');
+                            const angle = Math.atan2(dy, dx);
+                            this.dragElement.x += Math.cos(angle) * 35;
+                            this.dragElement.y += Math.sin(angle) * 35;
+                        }
+                    }
+                }
+
+                if (!merged && this.dragElement) {
+                    if (this.dragElement.y < 100 || this.dragElement.y > canvas.height - 100) {
+                        this.stability -= 8; this.screenShake = 12; sound.play('fail');
+                        this.dragElement = null;
+                    } else {
+                        this.elements.push(this.dragElement);
+                        this.dragElement = null;
+                    }
+                } else { this.dragElement = null; }
+
+                this.trail = [];
+                if (this.stability <= 0) {
+                    // Сохранение рекорда
+                    if (this.discovered.size > this.bestScore) {
+                        this.bestScore = this.discovered.size;
+                        localStorage.setItem('bestScore', this.bestScore);
+                    }
+                    this.state = STATE.GAME_OVER;
+                }
+            };
+
+            canvas.addEventListener('mousedown', onStart);
+            canvas.addEventListener('mousemove', onMove);
+            canvas.addEventListener('mouseup', onEnd);
+            canvas.addEventListener('touchstart', onStart, { passive: false });
+            canvas.addEventListener('touchmove', onMove, { passive: false });
+            canvas.addEventListener('touchend', onEnd, { passive: false });
+        }
+
+        // ============================================
+        // ГЛАВНОЕ МЕНЮ
+        // ============================================
+        handleMenuClick(x, y) {
+            const cx = canvas.width / 2;
+            const btnW = 220, btnH = 60;
+
+            // Кнопка "Играть"
+            if (x > cx - btnW/2 && x < cx + btnW/2 && y > 200 && y < 260) {
+                this.startGame();
+                return;
+            }
+            // Кнопка "Магазин"
+            if (x > cx - btnW/2 && x < cx + btnW/2 && y > 280 && y < 340) {
+                this.state = STATE.SHOP;
+                sound.play('click');
+                return;
+            }
+            // Кнопка "Реклама"
+            if (x > cx - btnW/2 && x < cx + btnW/2 && y > 360 && y < 420 && this.adCooldown <= 0) {
+                this.startAd();
+                return;
+            }
+            // Пасхалка: клик по заголовку
+            if (x > cx - 150 && x < cx + 150 && y > 80 && y < 150) {
+                this.titleClicks++;
+                this.titleClickTimer = 120; // 2 секунды при 60fps
+                if (this.titleClicks >= 5) {
+                    this.rainbowMode = !this.rainbowMode;
+                    localStorage.setItem('rainbowMode', this.rainbowMode);
+                    this.titleClicks = 0;
+                    sound.play('easter');
+                }
+                sound.play('click');
+            }
+        }
+
+        startGame() {
+            this.elements = [];
+            this.particles = [];
+            this.discovered = new Set(['Fire', 'Water', 'Earth', 'Air']);
+            this.stability = 100;
+            this.trail = [];
+            this.state = STATE.PLAYING;
+            sound.play('click');
+        }
+
+        // ============================================
+        // РЕКЛАМА С ПАУЗОЙ
+        // ============================================
+        startAd() {
+            this.state = STATE.AD;
+            this.adTimer = 5;
+            sound.play('click');
+        }
+
+        updateAd() {
+            if (this.state !== STATE.AD) return;
+            this.adTimer -= 1/60;
+            if (this.adTimer <= 0) {
+                this.essence += 500;
+                localStorage.setItem('essence', this.essence);
+                this.adCooldown = 30;
+                this.state = STATE.MENU;
+                sound.play('coin');
+            }
+        }
+
+        // ============================================
+        // МАГАЗИН
+        // ============================================
+        handleShopClick(x, y) {
+            // Кнопка закрытия
+            if (x > canvas.width - 70 && y < 70) {
+                this.state = STATE.MENU;
+                sound.play('click');
+                return;
+            }
+            const items = [
+                { key: 'hint', price: 30, name: '💡 Подсказка' },
+                { key: 'clean', price: 50, name: '🧹 Очистка' },
+                { key: 'freeze', price: 150, name: '⏸️ Заморозка' },
+                { key: 'neon', price: 100, name: '✨ Неоновое свечение' }
+            ];
+            const startY = 150;
+            items.forEach((item, i) => {
+                const itemY = startY + i * 80;
+                if (x > canvas.width / 2 - 120 && x < canvas.width / 2 + 120 && y > itemY && y < itemY + 60) {
+                    if (this.essence >= item.price) {
+                        this.essence -= item.price;
+                        localStorage.setItem('essence', this.essence);
+                        sound.play('coin');
+                        if (item.key === 'neon') {
+                            this.shopItems.neon.owned = true;
+                        } else {
+                            this.shopItems[item.key].count = (this.shopItems[item.key].count || 0) + 1;
+                        }
+                        localStorage.setItem('shopItems', JSON.stringify(this.shopItems));
+                    } else {
+                        sound.play('fail');
+                    }
+                }
+            });
+        }
+
+        // ============================================
+        // UPDATE
+        // ============================================
+        update() {
+            this.time++;
+            if (this.titleClickTimer > 0) {
+                this.titleClickTimer--;
+                if (this.titleClickTimer === 0) this.titleClicks = 0;
+            }
+            if (this.rainbowMode) this.rainbowHue = (this.rainbowHue + 1) % 360;
+            if (this.adCooldown > 0) this.adCooldown -= 1/60;
+            if (this.screenShake > 0.5) this.screenShake *= 0.9;
+            this.elements.forEach(el => el.update());
+            this.particles.forEach(p => p.update());
+            this.particles = this.particles.filter(p => p.life > 0);
+            this.trail.forEach(t => t.life -= 0.04);
+            this.trail = this.trail.filter(t => t.life > 0);
+            this.updateAd();
+        }
+
+        // ============================================
+        // DRAW
+        // ============================================
+        draw() {
+            ctx.save();
+            if (this.screenShake > 0.5) {
+                ctx.translate((Math.random() - 0.5) * this.screenShake, (Math.random() - 0.5) * this.screenShake);
+            }
+
+            // Фон
+            if (this.rainbowMode) {
+                const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+                grad.addColorStop(0, `hsl(${this.rainbowHue}, 70%, 20%)`);
+                grad.addColorStop(0.5, `hsl(${(this.rainbowHue + 120) % 360}, 70%, 20%)`);
+                grad.addColorStop(1, `hsl(${(this.rainbowHue + 240) % 360}, 70%, 20%)`);
+                ctx.fillStyle = grad;
+            } else {
+                const bg = ctx.createLinearGradient(0, 0, 0, canvas.height);
+                bg.addColorStop(0, '#1a1a2e'); bg.addColorStop(0.5, '#16213e'); bg.addColorStop(1, '#0f3460');
+                ctx.fillStyle = bg;
+            }
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Звёзды
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+            for (let i = 0; i < 50; i++) {
+                const x = (i * 137) % canvas.width;
+                const y = (i * 89) % canvas.height;
+                ctx.beginPath(); ctx.arc(x, y, 1, 0, Math.PI * 2); ctx.fill();
+            }
+
+            if (this.state === STATE.MENU) {
+                this.drawMenu();
+            } else if (this.state === STATE.PLAYING) {
+                this.drawGame();
+            } else if (this.state === STATE.SHOP) {
+                this.drawGame();
+                this.drawShop();
+            } else if (this.state === STATE.AD) {
+                this.drawAd();
+            } else if (this.state === STATE.GAME_OVER) {
+                this.drawGame();
+                this.drawGameOver();
+            } else if (this.state === STATE.VICTORY) {
+                this.drawGame();
+                this.drawVictory();
+            }
+
+            ctx.restore();
+        }
+
+        drawMenu() {
+            const cx = canvas.width / 2;
+
+            // Заголовок (кликабельный для пасхалки)
+            ctx.fillStyle = '#ffd700';
+            ctx.font = 'bold 42px Arial';
+            ctx.textAlign = 'center';
+            ctx.shadowBlur = 20; ctx.shadowColor = '#ffd700';
+            ctx.fillText('🔮 GeoAlchemy 🔮', cx, 130);
+            ctx.shadowBlur = 0;
+
+            // Подсказка пасхалки
+            if (this.titleClicks > 0) {
+                ctx.fillStyle = '#ff69b4';
+                ctx.font = '14px Arial';
+                ctx.fillText(`Кликов: ${this.titleClicks}/5`, cx, 160);
+            }
+
+            // Лучший рекорд
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 20px Arial';
+            ctx.fillText(`🏆 Лучший рекорд: ${this.bestScore} элементов`, cx, 200);
+
+            // Баланс
+            ctx.fillStyle = '#ffd700';
+            ctx.font = '18px Arial';
+            ctx.fillText(`💎 Эссенция: ${this.essence}`, cx, 230);
+
+            // Кнопки
+            const btnW = 220, btnH = 60;
+            const buttons = [
+                { y: 200, text: '▶ ИГРАТЬ', color: '#4CAF50' },
+                { y: 280, text: '🛒 МАГАЗИН', color: '#9c27b0' },
+                { y: 360, text: this.adCooldown > 0 ? `📺 ${Math.ceil(this.adCooldown)}с` : '📺 +500💎', color: this.adCooldown > 0 ? '#666' : '#2196f3' }
+            ];
+
+            buttons.forEach(btn => {
+                ctx.fillStyle = btn.color;
+                ctx.shadowBlur = 15; ctx.shadowColor = btn.color;
+                ctx.beginPath();
+                ctx.roundRect(cx - btnW/2, btn.y, btnW, btnH, 15);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+                ctx.fillStyle = '#ffffff';
+                ctx.font = 'bold 22px Arial';
+                ctx.fillText(btn.text, cx, btn.y + 38);
+            });
+
+            // Подсказка
+            ctx.fillStyle = '#888';
+            ctx.font = '12px Arial';
+            ctx.fillText('Кликни 5 раз по заголовку...', cx, canvas.height - 30);
+        }
+
+        drawGame() {
+            // Магический круг
+            ctx.save();
+            ctx.translate(canvas.width / 2, canvas.height / 2 - 50);
+            ctx.rotate(this.time * 0.0001);
+            ctx.strokeStyle = 'rgba(255, 215, 0, 0.1)';
+            ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.arc(0, 0, 220, 0, Math.PI * 2); ctx.stroke();
+            ctx.beginPath(); ctx.arc(0, 0, 170, 0, Math.PI * 2); ctx.stroke();
+            ctx.restore();
+
+            // Шлейф
+            this.trail.forEach(t => {
+                ctx.fillStyle = `rgba(255, 255, 255, ${t.life * 0.6})`;
+                ctx.shadowBlur = 8; ctx.shadowColor = '#ffffff';
+                ctx.beginPath(); ctx.arc(t.x, t.y, 6, 0, Math.PI * 2); ctx.fill();
+            });
+            ctx.shadowBlur = 0;
+
+            // Элементы
+            this.elements.forEach(el => el.draw(ctx, this.time));
+            if (this.dragElement) this.dragElement.draw(ctx, this.time);
+
+            // UI
+            this.drawGameUI();
+            this.drawInventory();
+        }
+
+        drawGameUI() {
+            // Шкала стабильности
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+            ctx.fillRect(canvas.width / 2 - 110, 15, 220, 25);
+            const stabColor = this.stability > 50 ? '#00ff00' : this.stability > 25 ? '#ffff00' : '#ff0000';
+            ctx.fillStyle = stabColor;
+            ctx.shadowBlur = 10; ctx.shadowColor = stabColor;
+            ctx.fillRect(canvas.width / 2 - 110, 15, 220 * (this.stability / 100), 25);
+            ctx.shadowBlur = 0;
+            ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2;
+            ctx.strokeRect(canvas.width / 2 - 110, 15, 220, 25);
+            ctx.fillStyle = '#ffffff'; ctx.font = 'bold 13px Arial'; ctx.textAlign = 'center';
+            ctx.fillText(`СТАБИЛЬНОСТЬ: ${Math.floor(this.stability)}%`, canvas.width / 2, 33);
+
+            // Счетчик
+            ctx.fillStyle = '#ffffff'; ctx.font = 'bold 15px Arial'; ctx.textAlign = 'left';
+            ctx.fillText(`📖 ${this.discovered.size}/${Object.keys(RECIPES).length + 4}`, 20, 40);
+
+            // Эссенция
+            ctx.fillStyle = '#ffd700'; ctx.textAlign = 'right';
+            ctx.fillText(`💎 ${this.essence}`, canvas.width - 20, 40);
+
+            // Кнопка рекламы
+            if (this.adCooldown <= 0) {
+                ctx.fillStyle = '#2196f3'; ctx.shadowBlur = 12; ctx.shadowColor = '#2196f3';
+                ctx.fillRect(canvas.width - 90, 50, 80, 35);
+                ctx.shadowBlur = 0;
+                ctx.fillStyle = '#ffffff'; ctx.font = 'bold 11px Arial'; ctx.textAlign = 'center';
+                ctx.fillText('📺+500💎', canvas.width - 50, 72);
+            } else {
+                ctx.fillStyle = 'rgba(100, 100, 100, 0.6)';
+                ctx.fillRect(canvas.width - 90, 50, 80, 35);
+                ctx.fillStyle = '#ffffff'; ctx.font = '11px Arial'; ctx.textAlign = 'center';
+                ctx.fillText(`${Math.ceil(this.adCooldown)}с`, canvas.width - 50, 72);
+            }
+
+            // Кнопка магазина
+            ctx.fillStyle = '#9c27b0'; ctx.shadowBlur = 15; ctx.shadowColor = '#9c27b0';
+            ctx.beginPath(); ctx.arc(40, canvas.height - 40, 32, 0, Math.PI * 2); ctx.fill();
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = '#ffffff'; ctx.font = '22px Arial'; ctx.textAlign = 'center';
+            ctx.fillText('🛒', 40, canvas.height - 33);
+        }
+
+        drawInventory() {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+            ctx.fillRect(0, canvas.height - 85, canvas.width, 85);
+            this.inventory.forEach(inv => {
+                ctx.save(); ctx.translate(inv.x, inv.y);
+                ctx.shadowBlur = 18; ctx.shadowColor = inv.color; ctx.shadowOffsetY = 3;
+                if (inv.shape === 'fire') ShapeDrawer.fire(ctx, 32, this.time);
+                else if (inv.shape === 'water') ShapeDrawer.water(ctx, 32);
+                else if (inv.shape === 'earth') ShapeDrawer.earth(ctx, 32, this.time);
+                else if (inv.shape === 'air') ShapeDrawer.air(ctx, 32, this.time);
+                ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+                ctx.fillStyle = '#ffffff'; ctx.font = 'bold 11px Arial'; ctx.textAlign = 'center';
+                ctx.shadowBlur = 3; ctx.shadowColor = '#000000';
+                ctx.fillText(inv.ruName, 0, 48);
+                ctx.shadowBlur = 0;
+                ctx.restore();
+            });
+        }
+
+        drawShop() {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.95)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            ctx.fillStyle = '#ffffff'; ctx.font = 'bold 26px Arial'; ctx.textAlign = 'center';
+            ctx.shadowBlur = 15; ctx.shadowColor = '#ffd700';
+            ctx.fillText('🛒 ЛАВКА АЛХИМИКА', canvas.width / 2, 80);
+            ctx.shadowBlur = 0;
+
+            // Кнопка закрытия
+            ctx.fillStyle = '#ff4444'; ctx.shadowBlur = 10; ctx.shadowColor = '#ff4444';
+            ctx.fillRect(canvas.width - 70, 20, 55, 45);
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = '#ffffff'; ctx.font = '22px Arial';
+            ctx.fillText('✖', canvas.width - 42, 50);
+
+            const items = [
+                { key: 'hint', name: '💡 Подсказка', price: 30 },
+                { key: 'clean', name: '🧹 Очистка', price: 50 },
+                { key: 'freeze', name: '⏸️ Заморозка', price: 150 },
+                { key: 'neon', name: '✨ Неоновое свечение', price: 100 }
+            ];
+
+            items.forEach((item, i) => {
+                const y = 150 + i * 80;
+                const owned = item.key === 'neon' && this.shopItems.neon.owned;
+                ctx.fillStyle = owned ? '#1a3a1a' : '#2a2a4a';
+                ctx.strokeStyle = '#4a4a6a'; ctx.lineWidth = 2;
+                ctx.fillRect(canvas.width / 2 - 130, y, 260, 65);
+                ctx.strokeRect(canvas.width / 2 - 130, y, 260, 65);
+
+                ctx.fillStyle = '#ffffff'; ctx.font = 'bold 17px Arial'; ctx.textAlign = 'left';
+                ctx.fillText(item.name, canvas.width / 2 - 120, y + 28);
+                ctx.fillStyle = '#ffd700'; ctx.font = '15px Arial';
+                ctx.fillText(`${item.price}💎`, canvas.width / 2 - 120, y + 50);
+
+                if (owned) {
+                    ctx.fillStyle = '#888';
+                    ctx.fillRect(canvas.width / 2 + 55, y + 18, 65, 32);
+                    ctx.fillStyle = '#fff'; ctx.font = 'bold 13px Arial'; ctx.textAlign = 'center';
+                    ctx.fillText('КУПЛЕНО', canvas.width / 2 + 87, y + 39);
+                } else {
+                    ctx.fillStyle = '#4CAF50'; ctx.shadowBlur = 10; ctx.shadowColor = '#4CAF50';
+                    ctx.fillRect(canvas.width / 2 + 55, y + 18, 65, 32);
+                    ctx.shadowBlur = 0;
+                    ctx.fillStyle = '#ffffff'; ctx.font = 'bold 13px Arial'; ctx.textAlign = 'center';
+                    ctx.fillText('КУПИТЬ', canvas.width / 2 + 87, y + 39);
+                }
+            });
+
+            ctx.fillStyle = '#ffd700'; ctx.font = 'bold 20px Arial'; ctx.textAlign = 'center';
+            ctx.shadowBlur = 10; ctx.shadowColor = '#ffd700';
+            ctx.fillText(`Баланс: 💎 ${this.essence}`, canvas.width / 2, canvas.height - 50);
+            ctx.shadowBlur = 0;
+        }
+
+        drawAd() {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.98)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = '#ffffff'; ctx.font = 'bold 28px Arial'; ctx.textAlign = 'center';
+            ctx.shadowBlur = 15; ctx.shadowColor = '#ffd700';
+            ctx.fillText('📺 РЕКЛАМА СПОНСОРА', canvas.width / 2, canvas.height / 2 - 80);
+            ctx.shadowBlur = 0;
+            ctx.font = '72px Arial'; ctx.fillStyle = '#ffd700';
+            ctx.fillText(Math.ceil(this.adTimer), canvas.width / 2, canvas.height / 2 + 20);
+            ctx.font = '18px Arial'; ctx.fillStyle = '#ffffff';
+            ctx.fillText('Идет реклама...', canvas.width / 2, canvas.height / 2 + 70);
+            ctx.fillText('После неё вы получите +500💎', canvas.width / 2, canvas.height / 2 + 100);
+        }
+
+        drawGameOver() {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.9)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = '#ff4444'; ctx.font = 'bold 42px Arial'; ctx.textAlign = 'center';
+            ctx.shadowBlur = 20; ctx.shadowColor = '#ff4444';
+            ctx.fillText('💥 ВЗРЫВ!', canvas.width / 2, canvas.height / 2 - 80);
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = '#ffffff'; ctx.font = '22px Arial';
+            ctx.fillText('Реальность разрушена', canvas.width / 2, canvas.height / 2 - 30);
+            ctx.fillStyle = '#ffd700'; ctx.font = '20px Arial';
+            ctx.fillText(`Открыто элементов: ${this.discovered.size}`, canvas.width / 2, canvas.height / 2 + 10);
+            ctx.fillText(`🏆 Лучший рекорд: ${this.bestScore}`, canvas.width / 2, canvas.height / 2 + 40);
+            ctx.fillStyle = '#ffffff'; ctx.font = '18px Arial';
+            ctx.fillText('Нажмите чтобы вернуться в меню', canvas.width / 2, canvas.height / 2 + 90);
+        }
+
+        drawVictory() {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.9)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = '#ffd700'; ctx.font = 'bold 42px Arial'; ctx.textAlign = 'center';
+            ctx.shadowBlur = 25; ctx.shadowColor = '#ffd700';
+            ctx.fillText('🏆 ПОБЕДА!', canvas.width / 2, canvas.height / 2 - 80);
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = '#ffffff'; ctx.font = '22px Arial';
+            ctx.fillText('Вы — Мастер Алхимик!', canvas.width / 2, canvas.height / 2 - 30);
+            ctx.fillStyle = '#ffd700'; ctx.font = '20px Arial';
+            ctx.fillText(`Открыто элементов: ${this.discovered.size}`, canvas.width / 2, canvas.height / 2 + 10);
+            ctx.fillText(`🏆 Лучший рекорд: ${this.bestScore}`, canvas.width / 2, canvas.height / 2 + 40);
+            ctx.fillStyle = '#ffffff'; ctx.font = '18px Arial';
+            ctx.fillText('Нажмите чтобы вернуться в меню', canvas.width / 2, canvas.height / 2 + 90);
+        }
+    }
+
+    const game = new Game();
+    function gameLoop() { game.update(); game.draw(); requestAnimationFrame(gameLoop); }
+    gameLoop();
+    </script>
+</body>
+</html>
